@@ -18,7 +18,6 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.util.Base64
 import android.util.Log
-import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.inputmethod.InputMethodManager
@@ -27,6 +26,10 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
+import android.view.MotionEvent
+import android.view.View
+import android.widget.TextView
 import android.view.Gravity
 import android.view.WindowManager as WM
 import inc.`fun`.joyride.AiProtocol
@@ -133,8 +136,8 @@ class SkydiveForeground : Service() {
     }
 
     private fun startCapture() {
-        val w = 720
-        val h = (720f * screen.height() / screen.width()).toInt().coerceAtLeast(320)
+        val w = 540
+        val h = (540f * screen.height() / screen.width()).toInt().coerceAtLeast(320)
         reader = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 2)
         display = projection?.createVirtualDisplay("joyride-ayx", w, h,
             resources.displayMetrics.densityDpi,
@@ -154,7 +157,7 @@ class SkydiveForeground : Service() {
             bitmap.copyPixelsFromBuffer(buffer)
             val cropped = Bitmap.createBitmap(bitmap, 0, 0, image.width, image.height)
             val out = ByteArrayOutputStream()
-            cropped.compress(Bitmap.CompressFormat.JPEG, 80, out)
+            cropped.compress(Bitmap.CompressFormat.JPEG, 70, out)
             return Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
         } catch (e: Exception) {
             Log.w("Joyride", "screenshot failed", e); return null
@@ -162,54 +165,147 @@ class SkydiveForeground : Service() {
     }
 
     /**
-     * Type box overlay screen ke UPAR: keyboard khulne par bhi dikhe aur type
-     * ho sake. Announce banner ke neeche rakha hai taaki wo na chhupe.
-     * Type karke bhejo, wahi AI loop chalega jo voice wala hai.
+     * Type box side me chhota pill: screen/search box dhakta nahi, focus bhi
+     * nahi leta jab tak user tap na kare. Drag karke jagah badal sakte ho;
+     * tap par chhota type row khulta hai, bhejhne par wapas pill ho jata hai.
      */
     private fun showTypeBox() {
         val wm = ax.getSystemService(WM::class.java) ?: return
+        val density = resources.displayMetrics.density
+        fun dp(v: Int) = (v * density).toInt()
+        fun rounded(color: Int) = GradientDrawable().apply {
+            setColor(color); cornerRadius = dp(22).toFloat()
+        }
+        val pill = Button(ax).apply {
+            text = "Type"; isAllCaps = false; textSize = 14f
+            setTextColor(Color.WHITE); background = rounded(0xe6222222.toInt())
+            minWidth = 0; minimumWidth = 0; minHeight = 0; minimumHeight = 0
+            setPadding(dp(10), 0, dp(10), 0); isFocusable = false
+        }
+        val handle = TextView(ax).apply {
+            text = "⋮"; textSize = 20f; gravity = Gravity.CENTER
+            setTextColor(0xffaaaaaa.toInt()); isFocusable = false
+        }
         val input = EditText(ax).apply {
-            hint = "Type karo…"; setTextColor(Color.WHITE); setHintTextColor(0xffaaaaaa.toInt())
-            setBackgroundColor(0xdd222222.toInt()); setPadding(32, 24, 32, 24); textSize = 16f
+            hint = "Type a message…"; setTextColor(Color.WHITE)
+            setHintTextColor(0xffaaaaaa.toInt()); setBackgroundColor(Color.TRANSPARENT)
+            setPadding(dp(6), dp(10), dp(6), dp(10)); textSize = 15f; isSingleLine = true
             imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_SEND
         }
-        val send = Button(ax).apply { text = "Bhejo"; isAllCaps = false }
-        val row = LinearLayout(ax).apply {
+        val send = Button(ax).apply {
+            text = "Send"; isAllCaps = false; minWidth = 0; minimumWidth = 0
+        }
+        val close = Button(ax).apply {
+            text = "×"; isAllCaps = false; minWidth = 0; minimumWidth = 0
+            setPadding(dp(6), 0, dp(6), 0)
+        }
+        val expandedRow = LinearLayout(ax).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            background = rounded(0xe6222222.toInt()); visibility = View.GONE
+            setPadding(dp(4), dp(2), dp(4), dp(2))
+            addView(handle, LinearLayout.LayoutParams(dp(26), dp(44)))
+            addView(input, LinearLayout.LayoutParams(dp(175), LinearLayout.LayoutParams.WRAP_CONTENT))
+            addView(send, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(44)))
+            addView(close, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(44)))
+        }
+        val container = LinearLayout(ax).apply {
             orientation = LinearLayout.HORIZONTAL
-            addView(input, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-            addView(send)
+            addView(pill, LinearLayout.LayoutParams(dp(64), dp(44)))
+            addView(expandedRow, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        }
+        val baseFlags = WM.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+            WM.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or WM.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+        val params = WM.LayoutParams(
+            WM.LayoutParams.WRAP_CONTENT, WM.LayoutParams.WRAP_CONTENT,
+            WM.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            baseFlags or WM.LayoutParams.FLAG_NOT_FOCUSABLE,
+            android.graphics.PixelFormat.TRANSLUCENT).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = (screen.width() - dp(72)).coerceAtLeast(0)
+            y = (screen.height() * 0.35f).toInt()
+            softInputMode = WM.LayoutParams.SOFT_INPUT_ADJUST_NOTHING or
+                WM.LayoutParams.SOFT_INPUT_STATE_HIDDEN
+        }
+        var pillX = params.x
+        var pillY = params.y
+        var expanded = false
+        fun update() = runCatching { wm.updateViewLayout(container, params) }
+        fun collapse() {
+            expanded = false
+            expandedRow.visibility = View.GONE; pill.visibility = View.VISIBLE
+            // Band pill focus nahi lega, taaki AI target app ke field me type kare.
+            params.flags = baseFlags or WM.LayoutParams.FLAG_NOT_FOCUSABLE
+            params.x = pillX; params.y = pillY
+            runCatching {
+                ax.getSystemService(InputMethodManager::class.java)
+                    ?.hideSoftInputFromWindow(input.windowToken, 0)
+            }
+            input.clearFocus(); update()
+        }
+        fun expand() {
+            expanded = true
+            pill.visibility = View.GONE; expandedRow.visibility = View.VISIBLE
+            params.flags = baseFlags
+            params.x = minOf(pillX, (screen.width() - dp(330)).coerceAtLeast(0))
+            params.y = pillY
+            update()
+            input.requestFocus()
+            main.postDelayed({
+                runCatching {
+                    ax.getSystemService(InputMethodManager::class.java)
+                        ?.showSoftInput(input, InputMethodManager.SHOW_IMPLICIT)
+                }
+            }, 80)
         }
         fun submit() {
             val text = input.text.toString().trim()
             if (text.isEmpty()) return
             input.setText("")
-            // Keyboard band karo taaki AI ko pura screen dikhe app dhundhne ke liye.
-            runCatching {
-                ax.getSystemService(InputMethodManager::class.java)
-                    ?.hideSoftInputFromWindow(input.windowToken, 0)
-            }
-            input.clearFocus()
+            collapse()
             recognizer?.cancel()
             ask(text)
         }
         send.setOnClickListener { submit() }
+        close.setOnClickListener { collapse() }
         input.setOnEditorActionListener { _, _, _ -> submit(); true }
-        val topInset = wm.maximumWindowMetrics.windowInsets
-            .getInsetsIgnoringVisibility(
-                WindowInsets.Type.statusBars() or WindowInsets.Type.displayCutout()).top
-        val params = WM.LayoutParams(
-            WM.LayoutParams.MATCH_PARENT, WM.LayoutParams.WRAP_CONTENT,
-            WM.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-            WM.LayoutParams.FLAG_NOT_TOUCH_MODAL or WM.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or
-                WM.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-            android.graphics.PixelFormat.TRANSLUCENT).apply {
-            gravity = Gravity.TOP
-            y = topInset + (72 * resources.displayMetrics.density).toInt()
-            // Upar fixed rahe, keyboard khulne par hile/chhupe nahi.
-            softInputMode = WM.LayoutParams.SOFT_INPUT_ADJUST_NOTHING or
-                WM.LayoutParams.SOFT_INPUT_STATE_HIDDEN
+        container.setOnTouchListener { _, event ->
+            if (event.action == MotionEvent.ACTION_OUTSIDE && expanded &&
+                input.text.isNullOrBlank()) collapse()
+            false
         }
-        runCatching { wm.addView(row, params); typeBox = row }
+        // Pill/handle drag: thoda move = jagah badlo, bina move tap = kholo.
+        fun dragListener(openOnTap: Boolean): View.OnTouchListener {
+            var downX = 0f; var downY = 0f; var startX = 0; var startY = 0; var moved = false
+            return View.OnTouchListener { _, event ->
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        downX = event.rawX; downY = event.rawY
+                        startX = params.x; startY = params.y; moved = false; true
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        val dx = event.rawX - downX; val dy = event.rawY - downY
+                        if (kotlin.math.abs(dx) > dp(8) || kotlin.math.abs(dy) > dp(8)) {
+                            moved = true
+                            val width = if (expanded) dp(330) else dp(64)
+                            params.x = (startX + dx.toInt())
+                                .coerceIn(0, (screen.width() - width).coerceAtLeast(0))
+                            params.y = (startY + dy.toInt())
+                                .coerceIn(0, (screen.height() - dp(52)).coerceAtLeast(0))
+                            pillX = params.x; pillY = params.y
+                            update()
+                        }
+                        true
+                    }
+                    MotionEvent.ACTION_UP -> { if (openOnTap && !moved) expand(); true }
+                    MotionEvent.ACTION_CANCEL -> true
+                    else -> false
+                }
+            }
+        }
+        pill.setOnTouchListener(dragListener(openOnTap = true))
+        handle.setOnTouchListener(dragListener(openOnTap = false))
+        runCatching { wm.addView(container, params); typeBox = container }
             .onFailure { Log.w("Joyride", "type box overlay failed", it) }
     }
 
@@ -261,38 +357,40 @@ class SkydiveForeground : Service() {
         val gen = ++generation
         busy = true
         recognizer?.cancel()
-        controls?.announce("काम कर रहा हूं…")
+        controls?.announce("Working…")
         main.post { controls?.thinking() }
         MainActivity.update(getString(R.string.working))
         thread(name = "joyride-ai") {
             var note = ""
             var finalReply: String? = null
+            var finalHeader = "Working…"
             var step = 0
             while (step < AiProtocol.MAX_STEPS && !stopped && gen == generation) {
                 step++
                 val prompt = if (step == 1) userText
-                    else "User ka kaam: $userText\nStep $step: pichla action ho gaya$note. Naya screenshot aur elements dekho — kaam pura hua to done:true actions khali, baki hai to agla action do. App dhundhna baki hai to screen par dhundhte raho: icon ka pura naam dikhe to uske center par tap, na dikhe to folder/app drawer kholo ya swipe karke dhundho."
+                    else "Task: $userText\nStep $step$note. Check the fresh screen and elements. If complete, done:true with no actions; otherwise give only the next action."
                 val parsed = try {
                     AiProtocol.parse(callAi(prompt, gen))
                 } catch (e: Exception) {
                     if (gen != generation) break
                     Log.w("Joyride", "AI call failed", e)
                     finalReply = e.message ?: "AI error"
+                    finalHeader = "Something went wrong"
                     main.post { Toast.makeText(this, finalReply, Toast.LENGTH_LONG).show() }
                     break
                 }
                 if (gen != generation || stopped) break
-                main.post { controls?.announce(parsed.reply.take(120)) }
+                main.post { controls?.announce(parsed.header) }
                 when (AiProtocol.loopDecision(parsed, step)) {
-                    AiProtocol.Loop.DONE -> { finalReply = parsed.reply; break }
+                    AiProtocol.Loop.DONE -> { finalReply = parsed.reply; finalHeader = parsed.header; break }
                     AiProtocol.Loop.STOP_MAX -> {
                         runActionsSync(parsed.actions, gen)
-                        finalReply = parsed.reply; break
+                        finalReply = parsed.reply; finalHeader = parsed.header; break
                     }
                     AiProtocol.Loop.CONTINUE -> {
                         runActionsSync(parsed.actions, gen)
                         note = "."
-                        Thread.sleep(350)
+                        Thread.sleep(200)
                     }
                 }
             }
@@ -300,9 +398,9 @@ class SkydiveForeground : Service() {
                 val reply = finalReply ?: "काम पूरा नहीं हो पाया। फिर से बोलो।"
                 history.put(JSONObject().put("role", "user").put("content", userText))
                 history.put(JSONObject().put("role", "assistant").put("content", reply))
-                while (history.length() > 8) history.remove(0)
+                while (history.length() > 4) history.remove(0)
                 main.post {
-                    controls?.announce(reply.take(160))
+                    controls?.announce(finalHeader)
                     busy = false
                     val v = voice
                     if (v != null) v.speak(reply) { main.post { listen() } } else listen()
@@ -314,10 +412,10 @@ class SkydiveForeground : Service() {
     private fun callAi(userText: String, gen: Int): String {
         // Type box screenshot me na aaye: capture se pehle chhupao, turant wapas.
         main.post { typeBox?.visibility = android.view.View.INVISIBLE }
-        Thread.sleep(120)
+        Thread.sleep(80)
         val shot = screenshotJpeg()
         main.post { typeBox?.visibility = android.view.View.VISIBLE }
-        val elements = uiElements()
+        val elements = uiElements(userText)
         val url = URL("${AiSettings.baseUrl(this)}/chat/completions")
         val body = AiProtocol.requestBody(AiSettings.model(this), history, userText, shot, elements)
         val conn = (url.openConnection() as HttpURLConnection).apply {
@@ -336,29 +434,36 @@ class SkydiveForeground : Service() {
     }
 
     /** Backend screen read: current app + har visible element text/type/clickable/bounds. */
-    private fun uiElements(): String {
+    private fun uiElements(userText: String): String {
         val root = ax.rootInActiveWindow ?: return ""
         val out = mutableListOf<Pair<Int, Triple<String, Int, Int>>>()
         val seen = HashSet<String>()
+        var visited = 0
+        // Mic galti rokne ke liye mic element prompt me hi mat do, jab tak user khud na bole.
+        val micAllowed = Regex("\\b(mic|microphone|voice search)\\b")
+            .containsMatchIn(userText.lowercase())
         val sw = screen.width().coerceAtLeast(1); val sh = screen.height().coerceAtLeast(1)
         fun walk(node: AccessibilityNodeInfo?, depth: Int) {
-            if (node == null || depth > 24 || out.size >= 60) return
+            if (node == null || depth > 24 || out.size >= 160 || ++visited > 600) return
             val label = (node.text?.toString()?.trim().takeIf { !it.isNullOrBlank() }
                 ?: node.contentDescription?.toString()?.trim().orEmpty())
-            if (node.isVisibleToUser && label.isNotBlank() && label.length <= 60 &&
-                node.packageName?.toString() != packageName &&
-                label != "Type karo…" && label != "Bhejo") {
+            val lower = label.lowercase()
+            val isMic = lower.contains("voice search") || lower.contains("microphone") ||
+                Regex("\\bmic\\b").containsMatchIn(lower)
+            if (node.isVisibleToUser && label.isNotBlank() && label.length <= 48 &&
+                node.packageName?.toString() != packageName && (micAllowed || !isMic) &&
+                label !in setOf("Type", "Send", "Type a message…", "×", "⋮")) {
                 val r = Rect(); node.getBoundsInScreen(r)
                 if (r.width() > 0 && r.height() > 0) {
                     val cx = (r.centerX() * 1000 / sw).coerceIn(0, 1000)
                     val cy = (r.centerY() * 1000 / sh).coerceIn(0, 1000)
                     val kind = when {
-                        node.isClickable -> "clickable"
                         node.isEditable -> "type-box"
+                        node.isClickable -> "clickable"
                         else -> "text"
                     }
                     val line = "$label [$kind]"
-                    if (seen.add("$line@$cx,$cy")) out.add((if (node.isClickable || node.isEditable) 0 else 1) to Triple(line, cx, cy))
+                    if (seen.add("$line@$cx,$cy")) out.add((when { node.isEditable -> 0; node.isClickable -> 1; else -> 2 }) to Triple(line, cx, cy))
                 }
             }
             for (i in 0 until node.childCount) walk(node.getChild(i), depth + 1)
@@ -380,7 +485,7 @@ class SkydiveForeground : Service() {
     private fun runActions(actions: JSONArray, index: Int, gen: Int, done: () -> Unit) {
         if (stopped || gen != generation || index >= actions.length()) return done()
         val a = actions.optJSONObject(index) ?: return runActions(actions, index + 1, gen, done)
-        val next = { main.postDelayed({ runActions(actions, index + 1, gen, done) }, 350) }
+        val next = { main.postDelayed({ runActions(actions, index + 1, gen, done) }, 250) }
         when (a.optString("type")) {
             "tap" -> gesture?.apply("click",
                 JSONObject().put("x", a.optInt("x")).put("y", a.optInt("y")), 1000, 1000) { next() }

@@ -53,6 +53,19 @@ class AiProtocolTest {
         assertTrue(AiProtocol.SYSTEM.contains("app drawer"))
         assertTrue(AiProtocol.SYSTEM.contains("folder"))
         assertTrue(AiProtocol.SYSTEM.contains("center"))
+        // Header screen par English, voice reply Hindi; mic/permission galti band.
+        assertTrue(AiProtocol.SYSTEM.contains("header is a short ENGLISH status"))
+        assertTrue(AiProtocol.SYSTEM.contains("Never tap a mic"))
+        assertTrue(AiProtocol.SYSTEM.contains("Don't allow"))
+        assertTrue(AiProtocol.SYSTEM.contains("[type-box]"))
+    }
+
+    @Test fun parseEnglishHeaderHindiReply() {
+        val p = AiProtocol.parse(
+            """{"header":"Searching Zack Knight on YouTube","reply":"यूट्यूब पर सर्च कर रहा हूं","done":false,"actions":[]}""")
+        assertEquals("Searching Zack Knight on YouTube", p.header)
+        assertEquals("यूट्यूब पर सर्च कर रहा हूं", p.reply)
+        assertEquals("Working…", AiProtocol.parse("""{"reply":"ठीक है","actions":[]}""").header)
     }
 
     @Test fun parseOpenAppDroppedAndDone() {
@@ -82,6 +95,8 @@ class AiProtocolTest {
     @Test fun elementsFormat() {
         val text = AiProtocol.formatElements(listOf(Triple("YouTube [clickable]", 250, 420)))
         assertEquals("- YouTube [clickable] @ 250,420", text)
+        val many = (1..55).map { Triple("Item $it [clickable]", it, it) }
+        assertEquals(40, AiProtocol.formatElements(many).lines().size)
     }
 
     @Test fun presets() {

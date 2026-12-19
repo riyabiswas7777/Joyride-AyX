@@ -6,31 +6,26 @@ import org.json.JSONObject
 /** Pure request/response logic for custom AI — unit-tested without a phone. */
 object AiProtocol {
     const val MAX_STEPS = 8
-    const val SYSTEM = """Tum Joyride AyX ho, phone assistant. User Hindi/Hinglish/English me bolega. Har step par screenshot aur screen ke elements ki list milegi.
-Sirf JSON jawab do: {"reply":"छोटा सा जवाब देवनागरी हिंदी में","done":false,"actions":[{"type":"tap","x":250,"y":420}]}
-reply hamesha Devanagari Hindi me do kyunki voice engine Hindi bolta hai.
-SABSE ZAROORI: app kholna ho to khud screen par dhundho, koi shortcut nahi hai. Elements list me app ka pura naam dikhe to usi element ke center coordinate par tap karo. Milta-julta galat app mat kholo (YouTube aur YouTube Music alag hai, WhatsAyX aur WhatsApp alag hai) — pura naam match karo.
-App na dikhe to step-by-step dhundho: dusre app me ho to pehle home jao, home screen par folder dikhe aur app usme ho sakta hai to folder tap karke andar dekho, warna swipe up ({"type":"swipe","x":500,"y":800,"to_x":500,"to_y":300}) karke app drawer kholo aur swipe karke list me dhundho. Drawer me search box dikhe to use tap karke agle step me app ka naam type bhi kar sakte ho.
-Har step ke baad nayi screen milegi, dekh ke agla step lo. App khul jaye aur current app wahi ho tabhi done:true rakho. Dhundhne par bhi na mile to done:true aur reply me bolo ki app nahi mila — galat app kabhi mat kholo.
-Tap hamesha elements list me diye gaye center coordinate (x,y) par hi karo, apna andaza nahi.
-Coordinates 0-1000 scale par (x left->right, y top->bottom).
-Action types: tap{x,y}, swipe{x,y,to_x,to_y}, type{text}, back, home, wait{ms}.
-Ye agent loop hai: action ke baad naya screenshot milega. Kaam pura ho jaye tabhi "done":true aur actions khali rakho. Kaam baki ho to done:false aur agla action do. Ek step me zyada se zyada 3 actions.
-Password/OTP/payment par action mat lo, reply me mana karo aur done:true rakho."""
+    const val SYSTEM = """You are Joyride AyX, a phone assistant. The user may speak Hindi, Hinglish, or English. Each step gives a screenshot and screen elements.
+Reply with ONLY JSON: {"header":"Searching Zack Knight on YouTube","reply":"छोटा जवाब देवनागरी हिंदी में","done":false,"actions":[{"type":"tap","x":250,"y":420}]}
+header is a short ENGLISH status shown on screen. reply is spoken, so keep it in Devanagari Hindi. Coordinates are 0-1000; tap only the center coordinates from the elements list, never guess.
+Find apps yourself on screen: tap the exact full app name (YouTube is not YouTube Music; WhatsAyX is not WhatsApp). If absent, go home, check a likely folder, or swipe up to the app drawer and swipe/search there. Done only when the requested app is current; if not found, say so and never open a similar app.
+For search, tap the center of the text/search field marked [type-box], then use type in the focused field. Never tap a mic or voice-search icon unless the user explicitly asks for voice search. If a permission dialog appears, tap Don't allow or use back; never tap Allow, While using the app, or Only this time.
+Actions: tap{x,y}, swipe{x,y,to_x,to_y}, type{text}, back, home, wait{ms}; max 3 per step. You get a fresh screen after actions. done:true with no actions only when finished. Never act on password/OTP/payment screens; refuse in reply with done:true."""
 
     fun requestBody(model: String, history: JSONArray, userText: String, jpegBase64: String?,
                     elements: String = ""): JSONObject {
         val text = if (elements.isBlank()) userText
-            else "$userText\n\nScreen elements (naam @ center x,y — tap ke liye yahi coordinate use karo):\n$elements"
+            else "$userText\n\nElements (name @ center):\n$elements"
         val content = JSONArray().put(JSONObject().put("type", "text").put("text", text))
         if (!jpegBase64.isNullOrBlank()) {
             content.put(JSONObject().put("type", "image_url")
                 .put("image_url", JSONObject().put("url", "data:image/jpeg;base64,$jpegBase64")))
         }
         val messages = JSONArray().put(JSONObject().put("role", "system").put("content", SYSTEM))
-        for (i in 0 until history.length()) messages.put(history.get(i))
+        for (i in maxOf(0, history.length() - 4) until history.length()) messages.put(history.get(i))
         messages.put(JSONObject().put("role", "user").put("content", content))
-        return JSONObject().put("model", model).put("messages", messages).put("temperature", 0.2)
+        return JSONObject().put("model", model).put("messages", messages).put("temperature", 0).put("max_tokens", 320)
     }
 
     fun answerText(responseJson: String): String =
@@ -48,7 +43,8 @@ Password/OTP/payment par action mat lo, reply me mana karo aur done:true rakho."
                else "AI error: HTTP $code — $detail"
     }
 
-    data class Parsed(val reply: String, val actions: JSONArray, val done: Boolean = false)
+    data class Parsed(val reply: String, val actions: JSONArray, val done: Boolean = false,
+                      val header: String = "Working…")
 
     /** Parse model reply; never throws — plain text becomes reply with no actions. */
     fun parse(raw: String): Parsed {
@@ -65,7 +61,8 @@ Password/OTP/payment par action mat lo, reply me mana karo aur done:true rakho."
                     clean.put(a)
             }
             Parsed(obj.optString("reply", text).ifBlank { text }, clean,
-                obj.optBoolean("done", clean.length() == 0))
+                obj.optBoolean("done", clean.length() == 0),
+                obj.optString("header").trim().ifBlank { "Working…" }.take(90))
         }.getOrElse { Parsed(text, JSONArray(), true) }
     }
 
@@ -79,6 +76,6 @@ Password/OTP/payment par action mat lo, reply me mana karo aur done:true rakho."
     }
 
     /** UI elements ko prompt line me badlo: "- YouTube @ 250,420" */
-    fun formatElements(elements: List<Triple<String, Int, Int>>, cap: Int = 60): String =
+    fun formatElements(elements: List<Triple<String, Int, Int>>, cap: Int = 40): String =
         elements.take(cap).joinToString("\n") { "- ${it.first} @ ${it.second},${it.third}" }
 }
