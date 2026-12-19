@@ -6,3 +6,11 @@
 -keepclasseswithmembers,includedescriptorclasses class org.jni_zero.** {
     @org.jni_zero.CalledByNative *;
 }
+
+# sherpa-onnx JNI looks up OfflineTtsConfig fields by name from native code.
+# R8 obfuscation renamed them -> SIGABRT "fid == null GetObjectField" in
+# OfflineTts.newFromFile on the phone. Keep the whole package untouched.
+-keep class com.k2fsa.sherpa.onnx.** { *; }
+-keepclassmembers class com.k2fsa.sherpa.onnx.** { *; }
+# Voice model tar.bz2 extraction.
+-keep class org.apache.commons.compress.** { *; }

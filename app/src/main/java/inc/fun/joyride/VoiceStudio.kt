@@ -41,8 +41,8 @@ class VoiceStudio(private val context: Context) {
     private fun dir(female: Boolean) = File(context.filesDir, "voice/${voiceName(female)}")
     fun modelReady(female: Boolean): Boolean {
         val d = dir(female)
-        return d.walkTopDown().any { it.extension == "onnx" } &&
-            File(d, "tokens.txt").exists() || File(d, "${voiceName(female)}/tokens.txt").exists()
+        return d.walkTopDown().any { it.extension == "onnx" && it.length() > 0 } &&
+            (File(d, "tokens.txt").exists() || File(d, "${voiceName(female)}/tokens.txt").exists())
     }
     private fun modelDir(female: Boolean): File {
         val d = dir(female)
@@ -106,7 +106,12 @@ class VoiceStudio(private val context: Context) {
         tts?.release(); tts = null
         if (!modelReady(female)) return null
         val d = modelDir(female)
-        val onnx = d.walkTopDown().firstOrNull { it.extension == "onnx" } ?: return null
+        val onnx = d.walkTopDown().firstOrNull { it.extension == "onnx" && it.length() > 0 } ?: return null
+        // Native abort catch nahi hota — model adhura ho to OfflineTts banao hi mat.
+        if (!File(d, "tokens.txt").exists() || !File(d, "espeak-ng-data").isDirectory) {
+            Log.w("Joyride", "voice model adhura hai, TTS nahi banaya")
+            return null
+        }
         val config = OfflineTtsConfig(
             model = OfflineTtsModelConfig(
                 vits = OfflineTtsVitsModelConfig(

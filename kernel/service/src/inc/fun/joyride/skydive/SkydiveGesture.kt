@@ -72,11 +72,17 @@ internal class SkydiveGesture(private val ax: SkydiveWindows, private val screen
         if (touch != null && (touch.pending || touch.cancelled || method != "drag" ||
                 id != touch.id || id <= 0 || (phase != "move" && phase != "up"))) return done(false)
         if (phase == "down" && id <= lastId) return done(false)
-        overlay.point(x, y, method == "click" || phase == "down" || (method == "drag" && phase.isEmpty()))
+        // Cursor pehle element par jaake dikhe, fir tap ho — user ko pata chale
+        // kaha tap hone wala hai (original Joyride jaisa).
+        val tapLike = method == "click" || (method == "drag" && phase.isEmpty())
+        overlay.point(x, y, phase == "down", if (tapLike) 280 else 100)
         when (method) {
             "skydive_cursor" -> done(true)
-            "click" -> dispatch(StrokeDescription(at(x, y), 0,
-                if (p.optString("mouse_button") == "right") 600 else 45), done)
+            "click" -> main.postDelayed({
+                overlay.point(x, y, true, 0)
+                dispatch(StrokeDescription(at(x, y), 0,
+                    if (p.optString("mouse_button") == "right") 600 else 45), done)
+            }, 320)
             "drag" -> when (phase) {
                 "down" -> {
                     lastId = id
@@ -100,8 +106,10 @@ internal class SkydiveGesture(private val ax: SkydiveWindows, private val screen
                     val endX = p.getInt("to_x") * sx
                     val endY = p.getInt("to_y") * sy
                     val path = at(x, y).apply { lineTo(endX, endY) }
-                    overlay.point(endX, endY, false, 200)
-                    dispatch(StrokeDescription(path, 0, 200), done)
+                    main.postDelayed({
+                        overlay.point(endX, endY, true, 300)
+                        dispatch(StrokeDescription(path, 0, 300), done)
+                    }, 320)
                 }
                 else -> done(false)
             }

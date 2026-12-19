@@ -38,7 +38,16 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
     }
 
     fun connected(voice: Boolean) {
+        // Cursor session bhar visible rahe — pehle targetChanged(true) kahin
+        // call hi nahi hota tha, isliye arrow kabhi dikhta hi nahi tha.
+        pointer.targetChanged(true)
         if (voice) pointer.greet() else pointer.finishConnecting()
+    }
+
+    /** AI soch raha hai: cursor screen ke beech me aa jaye, dikhta rahe. */
+    fun thinking() {
+        if (layer.width > 0 && layer.height > 0)
+            pointer.point(layer.width / 2f, layer.height / 3f, false, 350)
     }
 
     fun dismissGreeting() = pointer.dismissGreeting()

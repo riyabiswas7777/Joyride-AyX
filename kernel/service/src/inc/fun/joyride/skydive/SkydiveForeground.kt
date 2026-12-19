@@ -245,6 +245,7 @@ class SkydiveForeground : Service() {
         busy = true
         recognizer?.cancel()
         controls?.announce("काम कर रहा हूं…")
+        main.post { controls?.thinking() }
         MainActivity.update(getString(R.string.working))
         thread(name = "joyride-ai") {
             var note = ""
