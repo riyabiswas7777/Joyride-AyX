@@ -29,7 +29,7 @@ android {
         signingConfigs.create("prototype") {
             storeFile = file(releaseStore)
             storePassword = providers.environmentVariable("SKYDROID_PASSWORD").get()
-            keyAlias = "skydroid"
+            keyAlias = providers.environmentVariable("SKYDROID_ALIAS").orNull ?: "joyrideayx"
             keyPassword = storePassword
         }
     }
