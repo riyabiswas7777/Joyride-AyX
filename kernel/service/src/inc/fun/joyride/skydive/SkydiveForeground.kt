@@ -66,6 +66,8 @@ class SkydiveForeground : Service() {
     private var recognizer: SpeechRecognizer? = null
     private var voice: VoiceStudio? = null
     @Volatile private var busy = false
+    @Volatile private var generation = 0
+    @Volatile private var appNotFound: String? = null
     @Volatile private var stopped = false
     private var typeBox: LinearLayout? = null
     private val history = JSONArray()
@@ -111,6 +113,10 @@ class SkydiveForeground : Service() {
             }, main)
             startCapture()
             voice = VoiceStudio(this)
+            if (!voice!!.modelReady(AiSettings.voiceFemale(this))) {
+                Toast.makeText(this, "Voice model download nahi hua hai — download ho raha hai, jawab screen par dikhega", Toast.LENGTH_LONG).show()
+                voice!!.ensureModel(AiSettings.voiceFemale(this)) { _, _ -> }
+            }
             controls?.connected(true)
             MainActivity.update(getString(R.string.listening))
             StartWidget.refresh(this)
@@ -126,8 +132,8 @@ class SkydiveForeground : Service() {
     }
 
     private fun startCapture() {
-        val w = 540
-        val h = (540f * screen.height() / screen.width()).toInt().coerceAtLeast(320)
+        val w = 720
+        val h = (720f * screen.height() / screen.width()).toInt().coerceAtLeast(320)
         reader = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 2)
         display = projection?.createVirtualDisplay("joyride-ayx", w, h,
             resources.displayMetrics.densityDpi,
@@ -147,7 +153,7 @@ class SkydiveForeground : Service() {
             bitmap.copyPixelsFromBuffer(buffer)
             val cropped = Bitmap.createBitmap(bitmap, 0, 0, image.width, image.height)
             val out = ByteArrayOutputStream()
-            cropped.compress(Bitmap.CompressFormat.JPEG, 70, out)
+            cropped.compress(Bitmap.CompressFormat.JPEG, 80, out)
             return Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
         } catch (e: Exception) {
             Log.w("Joyride", "screenshot failed", e); return null
@@ -170,7 +176,7 @@ class SkydiveForeground : Service() {
         }
         fun submit() {
             val text = input.text.toString().trim()
-            if (text.isEmpty() || busy) return
+            if (text.isEmpty()) return
             input.setText("")
             recognizer?.cancel()
             ask(text)
@@ -232,26 +238,78 @@ class SkydiveForeground : Service() {
         }
     }
 
+    /** Agent loop: har step naya screenshot + UI tree, jab tak done ya max 8 step. */
     private fun ask(userText: String) {
-        if (busy || stopped) return
+        if (stopped) return
+        val gen = ++generation
         busy = true
+        recognizer?.cancel()
+        controls?.announce("काम कर रहा हूं…")
         MainActivity.update(getString(R.string.working))
         thread(name = "joyride-ai") {
-            val reply = runCatching { callAi(userText) }
-                .getOrElse { e ->
+            var note = ""
+            var finalReply: String? = null
+            var step = 0
+            while (step < AiProtocol.MAX_STEPS && !stopped && gen == generation) {
+                step++
+                val prompt = if (step == 1) userText
+                    else "User ka kaam: $userText\nStep $step: pichla action ho gaya$note. Naya screenshot aur elements dekho — kaam pura hua to done:true actions khali, baki hai to agla action do. App kholna ho to open_app hi use karo."
+                val parsed = try {
+                    AiProtocol.parse(callAi(prompt, gen))
+                } catch (e: Exception) {
+                    if (gen != generation) break
                     Log.w("Joyride", "AI call failed", e)
-                    "AI se jawab nahi aaya. Settings me base URL, model aur API key check karo."
+                    finalReply = e.message ?: "AI error"
+                    main.post { Toast.makeText(this, finalReply, Toast.LENGTH_LONG).show() }
+                    break
                 }
-            main.post { handleReply(reply) }
+                if (gen != generation || stopped) break
+                main.post { controls?.announce(parsed.reply.take(120)) }
+                when (AiProtocol.loopDecision(parsed, step)) {
+                    AiProtocol.Loop.DONE -> { finalReply = parsed.reply; break }
+                    AiProtocol.Loop.STOP_MAX -> {
+                        runActionsSync(parsed.actions, gen)
+                        finalReply = parsed.reply; break
+                    }
+                    AiProtocol.Loop.CONTINUE -> {
+                        appNotFound = null
+                        runActionsSync(parsed.actions, gen)
+                        appNotFound?.let { name ->
+                            finalReply = "$name ऐप नहीं मिला। नाम सही बोलकर फिर कोशिश करो।"
+                        }
+                        if (finalReply != null) break
+                        note = "."
+                        Thread.sleep(350)
+                    }
+                }
+            }
+            if (gen == generation && !stopped) {
+                val reply = finalReply ?: "काम पूरा नहीं हो पाया। फिर से बोलो।"
+                history.put(JSONObject().put("role", "user").put("content", userText))
+                history.put(JSONObject().put("role", "assistant").put("content", reply))
+                while (history.length() > 8) history.remove(0)
+                main.post {
+                    controls?.announce(reply.take(160))
+                    busy = false
+                    val v = voice
+                    if (v != null) v.speak(reply) { main.post { listen() } } else listen()
+                }
+            }
         }
     }
 
-    private fun callAi(userText: String): String {
+    private fun callAi(userText: String, gen: Int): String {
+        // Type box screenshot me na aaye: capture se pehle chhupao, turant wapas.
+        main.post { typeBox?.visibility = android.view.View.INVISIBLE }
+        Thread.sleep(120)
+        val shot = screenshotJpeg()
+        main.post { typeBox?.visibility = android.view.View.VISIBLE }
+        val elements = uiElements()
         val url = URL("${AiSettings.baseUrl(this)}/chat/completions")
-        val body = AiProtocol.requestBody(AiSettings.model(this), history, userText, screenshotJpeg())
+        val body = AiProtocol.requestBody(AiSettings.model(this), history, userText, shot, elements)
         val conn = (url.openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
-            connectTimeout = 20_000; readTimeout = 90_000
+            connectTimeout = 10_000; readTimeout = 45_000
             setRequestProperty("Content-Type", "application/json")
             setRequestProperty("Authorization", "Bearer ${AiSettings.apiKey(this@SkydiveForeground)}")
             doOutput = true
@@ -260,29 +318,76 @@ class SkydiveForeground : Service() {
         val code = conn.responseCode
         val text = (if (code in 200..299) conn.inputStream else conn.errorStream)
             ?.bufferedReader()?.readText().orEmpty()
-        if (code !in 200..299) throw IllegalStateException("HTTP $code")
-        val answer = AiProtocol.answerText(text)
-        history.put(JSONObject().put("role", "user").put("content", userText))
-        history.put(JSONObject().put("role", "assistant").put("content", answer))
-        while (history.length() > 12) history.remove(0)
-        return answer
+        if (code !in 200..299) throw IllegalStateException(AiProtocol.errorMessage(code, text))
+        return AiProtocol.answerText(text)
     }
 
-    private fun handleReply(raw: String) {
-        if (stopped) return
-        val parsed = AiProtocol.parse(raw)
-        controls?.announce(parsed.reply.take(120))
-        runActions(parsed.actions, 0) {
-            busy = false
-            if (!stopped) voice?.speak(parsed.reply) { main.post { listen() } }
+    /** Backend screen read: current app + har visible element text/type/clickable/bounds. */
+    private fun uiElements(): String {
+        val root = ax.rootInActiveWindow ?: return ""
+        val out = mutableListOf<Pair<Int, Triple<String, Int, Int>>>()
+        val seen = HashSet<String>()
+        val sw = screen.width().coerceAtLeast(1); val sh = screen.height().coerceAtLeast(1)
+        fun walk(node: AccessibilityNodeInfo?, depth: Int) {
+            if (node == null || depth > 24 || out.size >= 60) return
+            val label = (node.text?.toString()?.trim().takeIf { !it.isNullOrBlank() }
+                ?: node.contentDescription?.toString()?.trim().orEmpty())
+            if (node.isVisibleToUser && label.isNotBlank() && label.length <= 60 &&
+                node.packageName?.toString() != packageName &&
+                label != "Type karo…" && label != "Bhejo") {
+                val r = Rect(); node.getBoundsInScreen(r)
+                if (r.width() > 0 && r.height() > 0) {
+                    val cx = (r.centerX() * 1000 / sw).coerceIn(0, 1000)
+                    val cy = (r.centerY() * 1000 / sh).coerceIn(0, 1000)
+                    val kind = when {
+                        node.isClickable -> "clickable"
+                        node.isEditable -> "type-box"
+                        else -> "text"
+                    }
+                    val line = "$label [$kind]"
+                    if (seen.add("$line@$cx,$cy")) out.add((if (node.isClickable || node.isEditable) 0 else 1) to Triple(line, cx, cy))
+                }
+            }
+            for (i in 0 until node.childCount) walk(node.getChild(i), depth + 1)
         }
+        walk(root, 0)
+        val pkg = root.packageName?.toString().orEmpty()
+        val appLabel = runCatching {
+            packageManager.getApplicationLabel(packageManager.getApplicationInfo(pkg, 0)).toString()
+        }.getOrDefault(pkg)
+        return "Current app: $appLabel ($pkg)\n" + AiProtocol.formatElements(out.sortedBy { it.first }.map { it.second })
     }
 
-    private fun runActions(actions: JSONArray, index: Int, done: () -> Unit) {
-        if (stopped || index >= actions.length() || index >= 5) return done()
-        val a = actions.optJSONObject(index) ?: return runActions(actions, index + 1, done)
-        val next = { main.postDelayed({ runActions(actions, index + 1, done) }, 700) }
+    /** Naam se seedha app kholo — icon tap ka andaza bilkul nahi, galat app kabhi nahi. */
+    private fun openApp(name: String): Boolean {
+        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val apps = packageManager.queryIntentActivities(intent, 0)
+            .filter { it.activityInfo.packageName != packageName }
+        val labels = apps.map { it.loadLabel(packageManager).toString() }
+        val idx = AiProtocol.matchApp(name, labels)
+        if (idx < 0) { appNotFound = name; return false }
+        val info = apps[idx].activityInfo
+        val launch = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+            .setClassName(info.packageName, info.name)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+        return runCatching { startActivity(launch); true }.getOrElse { appNotFound = name; false }
+    }
+
+    private fun runActionsSync(actions: JSONArray, gen: Int) {
+        val latch = java.util.concurrent.CountDownLatch(1)
+        main.post { runActions(actions, 0, gen) { latch.countDown() } }
+        latch.await(20, java.util.concurrent.TimeUnit.SECONDS)
+    }
+
+    private fun runActions(actions: JSONArray, index: Int, gen: Int, done: () -> Unit) {
+        if (stopped || gen != generation || index >= actions.length()) return done()
+        val a = actions.optJSONObject(index) ?: return runActions(actions, index + 1, gen, done)
+        val next = { main.postDelayed({ runActions(actions, index + 1, gen, done) }, 350) }
         when (a.optString("type")) {
+            "open_app" -> {
+                val ok = openApp(a.optString("name"))
+                main.postDelayed({ runActions(actions, index + 1, gen, done) }, if (ok) 1200 else 200)
+            }
             "tap" -> gesture?.apply("click",
                 JSONObject().put("x", a.optInt("x")).put("y", a.optInt("y")), 1000, 1000) { next() }
                 ?: next()
@@ -293,8 +398,8 @@ class SkydiveForeground : Service() {
             "type" -> { typeText(a.optString("text")); next() }
             "back" -> { ax.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK); next() }
             "home" -> { ax.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME); next() }
-            "wait" -> main.postDelayed({ runActions(actions, index + 1, done) },
-                a.optLong("ms", 1000).coerceIn(200, 5000))
+            "wait" -> main.postDelayed({ runActions(actions, index + 1, gen, done) },
+                a.optLong("ms", 800).coerceIn(100, 3000))
             else -> next()
         }
     }

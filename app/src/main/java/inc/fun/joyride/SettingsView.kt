@@ -98,6 +98,35 @@ class SettingsView(context: Context, private val back: () -> Unit) : ScrollView(
             }
         }, MATCH_PARENT, WRAP_CONTENT)
         col.addView(label("Voice engine: sherpa-onnx + Piper Hindi (open-source, phone par offline). Google TTS use nahi hota.", 13f))
+        col.addView(button("AI Test karo (key/model check)") {
+            save(spinner.selectedItemPosition)
+            status.setTextColor(Color.WHITE); status.text = "AI test ho raha hai…"
+            kotlin.concurrent.thread {
+                val result = runCatching {
+                    val url = java.net.URL("${AiSettings.baseUrl(context)}/chat/completions")
+                    val body = org.json.JSONObject()
+                        .put("model", AiSettings.model(context))
+                        .put("messages", org.json.JSONArray().put(
+                            org.json.JSONObject().put("role", "user").put("content", "hi")))
+                    val conn = (url.openConnection() as java.net.HttpURLConnection).apply {
+                        requestMethod = "POST"; connectTimeout = 10_000; readTimeout = 30_000
+                        setRequestProperty("Content-Type", "application/json")
+                        setRequestProperty("Authorization", "Bearer ${AiSettings.apiKey(context)}")
+                        doOutput = true
+                    }
+                    conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+                    val code = conn.responseCode
+                    val text = (if (code in 200..299) conn.inputStream else conn.errorStream)
+                        ?.bufferedReader()?.readText().orEmpty()
+                    if (code in 200..299) "AI chal raha hai ✓ (HTTP $code)"
+                    else AiProtocol.errorMessage(code, text)
+                }.getOrElse { "AI test fail: ${it.message}" }
+                post {
+                    status.text = result
+                    status.setTextColor(if (result.contains("✓")) 0xff4caf50.toInt() else 0xfff44336.toInt())
+                }
+            }
+        }, MATCH_PARENT, WRAP_CONTENT)
         col.addView(button("Save karo") {
             save(spinner.selectedItemPosition)
             status.text = if (AiSettings.configured(context)) "Save ho gaya ✓ Ab Start dabao."
