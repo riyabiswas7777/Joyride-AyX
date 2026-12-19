@@ -1,0 +1,121 @@
+package inc.`fun`.joyride
+
+import android.content.Context
+import android.graphics.Color
+import android.text.InputType
+import android.view.Gravity
+import android.view.ViewGroup.LayoutParams.MATCH_PARENT
+import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.widget.*
+
+/** Custom AI settings + Voice Studio pack screen (programmatic, dark). */
+class SettingsView(context: Context, private val back: () -> Unit) : ScrollView(context) {
+    private val voice = VoiceStudio(context)
+    private val base = field("Base URL", AiSettings.baseUrl(context))
+    private val model = field("Model", AiSettings.model(context))
+    private val key = field("API key (device par secure save hogi)",
+        if (AiSettings.apiKey(context).isBlank()) "" else "•••••••• saved — badalne ke liye naya dalo").apply {
+        inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        if (AiSettings.apiKey(context).isNotBlank()) setText("")
+    }
+    private var female = AiSettings.voiceFemale(context)
+    private var speed = AiSettings.speed(context)
+    private var pitch = AiSettings.pitch(context).takeIf { it > 0f } ?: if (female) 1.15f else 0.85f
+    private val status = label("")
+
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+    private fun label(text: String, size: Float = 16f, bold: Boolean = false) = TextView(context).apply {
+        this.text = text; textSize = size; setTextColor(Color.WHITE)
+        if (bold) setTypeface(typeface, android.graphics.Typeface.BOLD)
+        setPadding(0, dp(14), 0, dp(6))
+    }
+    private fun field(hint: String, value: String) = EditText(context).apply {
+        this.hint = hint; setText(value); setTextColor(Color.WHITE)
+        setHintTextColor(0xff888888.toInt()); textSize = 16f
+        inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+        setSingleLine(true)
+    }
+    private fun button(text: String, click: () -> Unit) = Button(context).apply {
+        this.text = text; isAllCaps = false; textSize = 17f
+        setOnClickListener { click() }
+    }
+
+    init {
+        AiSettings.init(context)
+        val col = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(24), dp(24), dp(24), dp(40))
+        }
+        addView(col, MATCH_PARENT, WRAP_CONTENT)
+        col.addView(label("Custom AI Settings", 26f, true))
+        col.addView(label("ChatGPT nahi chahiye. Gemini, OpenRouter, imayx.in ya koi bhi OpenAI-compatible AI chalega.", 15f))
+
+        col.addView(label("Provider", 18f, true))
+        val spinner = Spinner(context).apply {
+            adapter = ArrayAdapter(context, android.R.layout.simple_spinner_dropdown_item,
+                AiSettings.presets.map { it.name })
+            setSelection(AiSettings.presetIndex)
+            onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(p: AdapterView<*>?, v: android.view.View?, pos: Int, id: Long) {
+                    val preset = AiSettings.presets[pos]
+                    if (preset.baseUrl.isNotBlank()) base.setText(preset.baseUrl)
+                    if (preset.model.isNotBlank()) model.setText(preset.model)
+                }
+                override fun onNothingSelected(p: AdapterView<*>?) {}
+            }
+        }
+        col.addView(spinner, MATCH_PARENT, WRAP_CONTENT)
+        col.addView(label("Base URL")); col.addView(base, MATCH_PARENT, WRAP_CONTENT)
+        col.addView(label("Model")); col.addView(model, MATCH_PARENT, WRAP_CONTENT)
+        col.addView(label("API key")); col.addView(key, MATCH_PARENT, WRAP_CONTENT)
+
+        col.addView(label("Voice Studio — Hindi", 22f, true))
+        val group = RadioGroup(context).apply { orientation = RadioGroup.HORIZONTAL }
+        val femaleBtn = RadioButton(context).apply {
+            text = "Hindi Soft Female"; setTextColor(Color.WHITE); isChecked = female
+        }
+        val maleBtn = RadioButton(context).apply {
+            text = "Hindi Soft Male"; setTextColor(Color.WHITE); isChecked = !female
+        }
+        group.addView(femaleBtn); group.addView(maleBtn)
+        group.setOnCheckedChangeListener { _, id ->
+            female = id == femaleBtn.id
+            pitch = if (female) 1.15f else 0.85f
+        }
+        col.addView(group, MATCH_PARENT, WRAP_CONTENT)
+
+        col.addView(label("Speed"))
+        col.addView(SeekBar(context).apply {
+            max = 60; progress = ((speed - 0.7f) * 100).toInt().coerceIn(0, 60)
+            setOnSeekBarChangeListener(simple { speed = 0.7f + it / 100f })
+        }, MATCH_PARENT, WRAP_CONTENT)
+
+        col.addView(button("▶  Voice preview suno (pehli baar ~67MB download)") {
+            save(spinner.selectedItemPosition)
+            status.text = "Voice taiyaar ho rahi hai…"
+            voice.preview(progress = { pct -> status.text = "Voice download ho rahi hai… $pct%" }) { ok, msg ->
+                status.text = msg
+            }
+        }, MATCH_PARENT, WRAP_CONTENT)
+        col.addView(label("Voice engine: sherpa-onnx + Piper Hindi (open-source, phone par offline). Google TTS use nahi hota.", 13f))
+        col.addView(button("Save karo") {
+            save(spinner.selectedItemPosition)
+            status.text = if (AiSettings.configured(context)) "Save ho gaya ✓ Ab Start dabao."
+                else "Base URL, model aur API key teeno dalo."
+        }, MATCH_PARENT, WRAP_CONTENT)
+        col.addView(button("← Wapas") { back() }, MATCH_PARENT, WRAP_CONTENT)
+        col.addView(status)
+        col.addView(label("Original Joyride by fun.inc (MIT). Joyride AyX — custom AI fork, OpenAI se affiliated nahi.", 13f))
+    }
+
+    private fun simple(change: (Int) -> Unit) = object : SeekBar.OnSeekBarChangeListener {
+        override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) = change(p)
+        override fun onStartTrackingTouch(s: SeekBar?) {}
+        override fun onStopTrackingTouch(s: SeekBar?) {}
+    }
+
+    private fun save(preset: Int) = AiSettings.save(context, preset,
+        base.text.toString(), model.text.toString(), key.text.toString(), female, speed, pitch)
+
+    override fun onDetachedFromWindow() { voice.shutdown(); super.onDetachedFromWindow() }
+}
