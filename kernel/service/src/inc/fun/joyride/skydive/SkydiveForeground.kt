@@ -18,8 +18,10 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.util.Base64
 import android.util.Log
+import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.inputmethod.InputMethodManager
 import android.widget.Toast
 import android.widget.Button
 import android.widget.EditText
@@ -67,7 +69,6 @@ class SkydiveForeground : Service() {
     private var voice: VoiceStudio? = null
     @Volatile private var busy = false
     @Volatile private var generation = 0
-    @Volatile private var appNotFound: String? = null
     @Volatile private var stopped = false
     private var typeBox: LinearLayout? = null
     private val history = JSONArray()
@@ -160,7 +161,11 @@ class SkydiveForeground : Service() {
         } finally { image.close() }
     }
 
-    /** Type box overlay: type karke bhejo, wahi AI loop chalega jo voice wala hai. */
+    /**
+     * Type box overlay screen ke UPAR: keyboard khulne par bhi dikhe aur type
+     * ho sake. Announce banner ke neeche rakha hai taaki wo na chhupe.
+     * Type karke bhejo, wahi AI loop chalega jo voice wala hai.
+     */
     private fun showTypeBox() {
         val wm = ax.getSystemService(WM::class.java) ?: return
         val input = EditText(ax).apply {
@@ -178,18 +183,30 @@ class SkydiveForeground : Service() {
             val text = input.text.toString().trim()
             if (text.isEmpty()) return
             input.setText("")
+            // Keyboard band karo taaki AI ko pura screen dikhe app dhundhne ke liye.
+            runCatching {
+                ax.getSystemService(InputMethodManager::class.java)
+                    ?.hideSoftInputFromWindow(input.windowToken, 0)
+            }
+            input.clearFocus()
             recognizer?.cancel()
             ask(text)
         }
         send.setOnClickListener { submit() }
         input.setOnEditorActionListener { _, _, _ -> submit(); true }
+        val topInset = wm.maximumWindowMetrics.windowInsets
+            .getInsetsIgnoringVisibility(
+                WindowInsets.Type.statusBars() or WindowInsets.Type.displayCutout()).top
         val params = WM.LayoutParams(
             WM.LayoutParams.MATCH_PARENT, WM.LayoutParams.WRAP_CONTENT,
             WM.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-            WM.LayoutParams.FLAG_NOT_TOUCH_MODAL or WM.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH,
+            WM.LayoutParams.FLAG_NOT_TOUCH_MODAL or WM.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or
+                WM.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             android.graphics.PixelFormat.TRANSLUCENT).apply {
-            gravity = Gravity.BOTTOM
-            softInputMode = WM.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or
+            gravity = Gravity.TOP
+            y = topInset + (72 * resources.displayMetrics.density).toInt()
+            // Upar fixed rahe, keyboard khulne par hile/chhupe nahi.
+            softInputMode = WM.LayoutParams.SOFT_INPUT_ADJUST_NOTHING or
                 WM.LayoutParams.SOFT_INPUT_STATE_HIDDEN
         }
         runCatching { wm.addView(row, params); typeBox = row }
@@ -254,7 +271,7 @@ class SkydiveForeground : Service() {
             while (step < AiProtocol.MAX_STEPS && !stopped && gen == generation) {
                 step++
                 val prompt = if (step == 1) userText
-                    else "User ka kaam: $userText\nStep $step: pichla action ho gaya$note. Naya screenshot aur elements dekho — kaam pura hua to done:true actions khali, baki hai to agla action do. App kholna ho to open_app hi use karo."
+                    else "User ka kaam: $userText\nStep $step: pichla action ho gaya$note. Naya screenshot aur elements dekho — kaam pura hua to done:true actions khali, baki hai to agla action do. App dhundhna baki hai to screen par dhundhte raho: icon ka pura naam dikhe to uske center par tap, na dikhe to folder/app drawer kholo ya swipe karke dhundho."
                 val parsed = try {
                     AiProtocol.parse(callAi(prompt, gen))
                 } catch (e: Exception) {
@@ -273,12 +290,7 @@ class SkydiveForeground : Service() {
                         finalReply = parsed.reply; break
                     }
                     AiProtocol.Loop.CONTINUE -> {
-                        appNotFound = null
                         runActionsSync(parsed.actions, gen)
-                        appNotFound?.let { name ->
-                            finalReply = "$name ऐप नहीं मिला। नाम सही बोलकर फिर कोशिश करो।"
-                        }
-                        if (finalReply != null) break
                         note = "."
                         Thread.sleep(350)
                     }
@@ -359,21 +371,6 @@ class SkydiveForeground : Service() {
         return "Current app: $appLabel ($pkg)\n" + AiProtocol.formatElements(out.sortedBy { it.first }.map { it.second })
     }
 
-    /** Naam se seedha app kholo — icon tap ka andaza bilkul nahi, galat app kabhi nahi. */
-    private fun openApp(name: String): Boolean {
-        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-        val apps = packageManager.queryIntentActivities(intent, 0)
-            .filter { it.activityInfo.packageName != packageName }
-        val labels = apps.map { it.loadLabel(packageManager).toString() }
-        val idx = AiProtocol.matchApp(name, labels)
-        if (idx < 0) { appNotFound = name; return false }
-        val info = apps[idx].activityInfo
-        val launch = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-            .setClassName(info.packageName, info.name)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
-        return runCatching { startActivity(launch); true }.getOrElse { appNotFound = name; false }
-    }
-
     private fun runActionsSync(actions: JSONArray, gen: Int) {
         val latch = java.util.concurrent.CountDownLatch(1)
         main.post { runActions(actions, 0, gen) { latch.countDown() } }
@@ -385,10 +382,6 @@ class SkydiveForeground : Service() {
         val a = actions.optJSONObject(index) ?: return runActions(actions, index + 1, gen, done)
         val next = { main.postDelayed({ runActions(actions, index + 1, gen, done) }, 350) }
         when (a.optString("type")) {
-            "open_app" -> {
-                val ok = openApp(a.optString("name"))
-                main.postDelayed({ runActions(actions, index + 1, gen, done) }, if (ok) 1200 else 200)
-            }
             "tap" -> gesture?.apply("click",
                 JSONObject().put("x", a.optInt("x")).put("y", a.optInt("y")), 1000, 1000) { next() }
                 ?: next()

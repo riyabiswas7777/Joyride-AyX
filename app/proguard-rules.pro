@@ -14,3 +14,8 @@
 -keepclassmembers class com.k2fsa.sherpa.onnx.** { *; }
 # Voice model tar.bz2 extraction.
 -keep class org.apache.commons.compress.** { *; }
+# commons-compress optional deps (asm/xz) app me nahi hain — R8 missing class
+# par minifyReleaseWithR8 fail karta tha. Sirf warning band, keep upar wala hai.
+-dontwarn org.apache.commons.compress.**
+-dontwarn org.objectweb.asm.**
+-dontwarn org.tukaani.xz.**

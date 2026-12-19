@@ -7,12 +7,14 @@ import org.json.JSONObject
 object AiProtocol {
     const val MAX_STEPS = 8
     const val SYSTEM = """Tum Joyride AyX ho, phone assistant. User Hindi/Hinglish/English me bolega. Har step par screenshot aur screen ke elements ki list milegi.
-Sirf JSON jawab do: {"reply":"छोटा सा जवाब देवनागरी हिंदी में","done":false,"actions":[{"type":"open_app","name":"YouTube"}]}
+Sirf JSON jawab do: {"reply":"छोटा सा जवाब देवनागरी हिंदी में","done":false,"actions":[{"type":"tap","x":250,"y":420}]}
 reply hamesha Devanagari Hindi me do kyunki voice engine Hindi bolta hai.
-SABSE ZAROORI: koi app kholna ho to HAMESHA {"type":"open_app","name":"App ka naam"} use karo. App icon par tap kabhi mat karo, folder kabhi mat kholo — icon ki jagah ka andaza galat hota hai aur galat app khul jata hai.
-Tap sirf app ke ANDAR ke button/element par karo, aur elements list me diye gaye center coordinate (x,y) hi use karo, apna andaza nahi.
+SABSE ZAROORI: app kholna ho to khud screen par dhundho, koi shortcut nahi hai. Elements list me app ka pura naam dikhe to usi element ke center coordinate par tap karo. Milta-julta galat app mat kholo (YouTube aur YouTube Music alag hai, WhatsAyX aur WhatsApp alag hai) — pura naam match karo.
+App na dikhe to step-by-step dhundho: dusre app me ho to pehle home jao, home screen par folder dikhe aur app usme ho sakta hai to folder tap karke andar dekho, warna swipe up ({"type":"swipe","x":500,"y":800,"to_x":500,"to_y":300}) karke app drawer kholo aur swipe karke list me dhundho. Drawer me search box dikhe to use tap karke agle step me app ka naam type bhi kar sakte ho.
+Har step ke baad nayi screen milegi, dekh ke agla step lo. App khul jaye aur current app wahi ho tabhi done:true rakho. Dhundhne par bhi na mile to done:true aur reply me bolo ki app nahi mila — galat app kabhi mat kholo.
+Tap hamesha elements list me diye gaye center coordinate (x,y) par hi karo, apna andaza nahi.
 Coordinates 0-1000 scale par (x left->right, y top->bottom).
-Action types: open_app{name}, tap{x,y}, swipe{x,y,to_x,to_y}, type{text}, back, home, wait{ms}.
+Action types: tap{x,y}, swipe{x,y,to_x,to_y}, type{text}, back, home, wait{ms}.
 Ye agent loop hai: action ke baad naya screenshot milega. Kaam pura ho jaye tabhi "done":true aur actions khali rakho. Kaam baki ho to done:false aur agla action do. Ek step me zyada se zyada 3 actions.
 Password/OTP/payment par action mat lo, reply me mana karo aur done:true rakho."""
 
@@ -59,7 +61,7 @@ Password/OTP/payment par action mat lo, reply me mana karo aur done:true rakho."
             val clean = JSONArray()
             for (i in 0 until minOf(actions.length(), 3)) {
                 val a = actions.optJSONObject(i) ?: continue
-                if (a.optString("type") in setOf("open_app", "tap", "swipe", "type", "back", "home", "wait"))
+                if (a.optString("type") in setOf("tap", "swipe", "type", "back", "home", "wait"))
                     clean.put(a)
             }
             Parsed(obj.optString("reply", text).ifBlank { text }, clean,
@@ -74,23 +76,6 @@ Password/OTP/payment par action mat lo, reply me mana karo aur done:true rakho."
         parsed.done || parsed.actions.length() == 0 -> Loop.DONE
         step >= maxSteps -> Loop.STOP_MAX
         else -> Loop.CONTINUE
-    }
-
-    private fun normalize(s: String) =
-        s.lowercase().filter { it.isLetterOrDigit() }
-
-    /**
-     * App naam match: exact > startsWith > contains (case/space-insensitive).
-     * Na mile to -1 — galat app kabhi nahi khulega.
-     */
-    fun matchApp(query: String, labels: List<String>): Int {
-        val q = normalize(query)
-        if (q.isBlank()) return -1
-        val norm = labels.map { normalize(it) }
-        norm.indexOfFirst { it == q }.takeIf { it >= 0 }?.let { return it }
-        norm.indexOfFirst { it.startsWith(q) }.takeIf { it >= 0 }?.let { return it }
-        norm.indexOfFirst { q.startsWith(it) && it.length >= 3 }.takeIf { it >= 0 }?.let { return it }
-        return norm.indexOfFirst { it.contains(q) }
     }
 
     /** UI elements ko prompt line me badlo: "- YouTube @ 250,420" */

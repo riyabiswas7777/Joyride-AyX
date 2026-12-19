@@ -47,21 +47,20 @@ class AiProtocolTest {
         assertEquals(3, parsed.actions.length())
     }
 
-    @Test fun openAppMatchExactBeatsContains() {
-        val labels = listOf("WhatsAyX", "Nagram XF", "YouTube", "YouTube Music")
-        assertEquals(1, AiProtocol.matchApp("Nagram XF", labels))
-        assertEquals(1, AiProtocol.matchApp("nagram xf", labels))
-        assertEquals(2, AiProtocol.matchApp("youtube", labels))
-        assertEquals(0, AiProtocol.matchApp("WhatsAyX", labels))
-        assertEquals(-1, AiProtocol.matchApp("Telegram", labels))
-        assertEquals(-1, AiProtocol.matchApp("", labels))
+    @Test fun systemPromptAppKhudDhundheShortcutNahi() {
+        // User order: directly app open mat krwa, app khud find karega.
+        assertFalse(AiProtocol.SYSTEM.contains("open_app"))
+        assertTrue(AiProtocol.SYSTEM.contains("app drawer"))
+        assertTrue(AiProtocol.SYSTEM.contains("folder"))
+        assertTrue(AiProtocol.SYSTEM.contains("center"))
     }
 
-    @Test fun parseOpenAppAndDone() {
-        val p = AiProtocol.parse("""{"reply":"खोल रहा हूं","done":false,"actions":[{"type":"open_app","name":"YouTube"}]}""")
+    @Test fun parseOpenAppDroppedAndDone() {
+        // Purana open_app action aaye bhi to drop ho jaye, tap bacha rahe.
+        val p = AiProtocol.parse("""{"reply":"खोल रहा हूं","done":false,"actions":[{"type":"open_app","name":"YouTube"},{"type":"tap","x":250,"y":420}]}""")
         assertFalse(p.done)
-        assertEquals("open_app", p.actions.getJSONObject(0).getString("type"))
-        assertEquals("YouTube", p.actions.getJSONObject(0).getString("name"))
+        assertEquals(1, p.actions.length())
+        assertEquals("tap", p.actions.getJSONObject(0).getString("type"))
         val d = AiProtocol.parse("""{"reply":"हो गया","done":true,"actions":[]}""")
         assertTrue(d.done)
     }
