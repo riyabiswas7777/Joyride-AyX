@@ -99,6 +99,29 @@ class AiProtocolTest {
         assertEquals(40, AiProtocol.formatElements(many).lines().size)
     }
 
+    @Test fun videoTaskDetection() {
+        assertTrue(AiProtocol.isVideoTask("ye video dekh ke same edit karo"))
+        assertTrue(AiProtocol.isVideoTask("CapCut me reel bana do"))
+        assertTrue(AiProtocol.isVideoTask("video trim karke text laga do"))
+        // Normal kaam single screenshot hi rahe, speed ke liye.
+        assertFalse(AiProtocol.isVideoTask("YouTube par video songs search karo"))
+        assertFalse(AiProtocol.isVideoTask("WhatsApp kholo"))
+    }
+
+    @Test fun multiFrameRequest() {
+        val frames = (1..8).map { "RlJBTUU$it" }
+        val body = AiProtocol.requestBody("m", JSONArray(), "same edit karo", frames, "Current app: CapCut")
+        val content = body.getJSONArray("messages").getJSONObject(1).getJSONArray("content")
+        // 1 text + max 6 frames, order me.
+        assertEquals(7, content.length())
+        assertTrue(content.getJSONObject(0).getString("text").contains("6 video frames"))
+        assertEquals("data:image/jpeg;base64,RlJBTUU1",
+            content.getJSONObject(1).getJSONObject("image_url").getString("url"))
+        assertEquals(480, body.getInt("max_tokens"))
+        assertTrue(AiProtocol.SYSTEM.contains("Video edit task"))
+        assertTrue(AiProtocol.SYSTEM.contains("edit plan in header"))
+    }
+
     @Test fun presets() {
         assertEquals("https://imayx.in/v1", AiSettings.presets[0].baseUrl)
         assertEquals("gemini-3.5-flash-lite", AiSettings.presets[0].model)

@@ -144,7 +144,7 @@ class SkydiveForeground : Service() {
             DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, reader!!.surface, null, main)
     }
 
-    private fun screenshotJpeg(): String? {
+    private fun screenshotJpeg(maxWidth: Int = 540, quality: Int = 70): String? {
         val image = reader?.acquireLatestImage() ?: return null
         try {
             val plane = image.planes[0]
@@ -155,13 +155,33 @@ class SkydiveForeground : Service() {
             val bitmap = Bitmap.createBitmap(image.width + rowPadding / pixelStride,
                 image.height, Bitmap.Config.ARGB_8888)
             bitmap.copyPixelsFromBuffer(buffer)
-            val cropped = Bitmap.createBitmap(bitmap, 0, 0, image.width, image.height)
+            var cropped = Bitmap.createBitmap(bitmap, 0, 0, image.width, image.height)
+            if (cropped.width > maxWidth) {
+                val h = (cropped.height * maxWidth / cropped.width).coerceAtLeast(1)
+                cropped = Bitmap.createScaledBitmap(cropped, maxWidth, h, true)
+            }
             val out = ByteArrayOutputStream()
-            cropped.compress(Bitmap.CompressFormat.JPEG, 70, out)
+            cropped.compress(Bitmap.CompressFormat.JPEG, quality, out)
             return Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
         } catch (e: Exception) {
             Log.w("Joyride", "screenshot failed", e); return null
         } finally { image.close() }
+    }
+
+    /**
+     * Video read: ~0.7s ke antar par 5 chhote frames, taaki AI video me
+     * kya ho raha hai (cut/zoom/text/filter) samajh sake. Ek jaise frame
+     * (paused video) dobara nahi bhejte, speed ke liye.
+     */
+    private fun captureVideoFrames(gen: Int): List<String> {
+        val frames = mutableListOf<String>()
+        repeat(5) { i ->
+            if (stopped || gen != generation) return frames
+            if (i > 0) Thread.sleep(700)
+            val frame = screenshotJpeg(maxWidth = 360, quality = 55)
+            if (!frame.isNullOrBlank() && frame !in frames) frames.add(frame)
+        }
+        return frames
     }
 
     /**
@@ -360,6 +380,7 @@ class SkydiveForeground : Service() {
         controls?.announce("Working…")
         main.post { controls?.thinking() }
         MainActivity.update(getString(R.string.working))
+        val videoTask = AiProtocol.isVideoTask(userText)
         thread(name = "joyride-ai") {
             var note = ""
             var finalReply: String? = null
@@ -368,9 +389,13 @@ class SkydiveForeground : Service() {
             while (step < AiProtocol.MAX_STEPS && !stopped && gen == generation) {
                 step++
                 val prompt = if (step == 1) userText
-                    else "Task: $userText\nStep $step$note. Check the fresh screen and elements. If complete, done:true with no actions; otherwise give only the next action."
+                    else "Task: $userText\nStep $step$note. Check the fresh screen and elements. " +
+                        (if (videoTask) "Continue the same video edit plan in the editor on screen; " +
+                            "if a needed tool is not visible, say so with done:true, never guess-tap. " else "") +
+                        "If complete, done:true with no actions; otherwise give only the next action."
                 val parsed = try {
-                    AiProtocol.parse(callAi(prompt, gen))
+                    // Video frames sirf pehle step par; baad ke step editor screen single shot.
+                    AiProtocol.parse(callAi(prompt, gen, videoFrames = videoTask && step == 1))
                 } catch (e: Exception) {
                     if (gen != generation) break
                     Log.w("Joyride", "AI call failed", e)
@@ -409,15 +434,18 @@ class SkydiveForeground : Service() {
         }
     }
 
-    private fun callAi(userText: String, gen: Int): String {
+    private fun callAi(userText: String, gen: Int, videoFrames: Boolean = false): String {
         // Type box screenshot me na aaye: capture se pehle chhupao, turant wapas.
+        if (videoFrames) main.post { controls?.announce("Reading video…") }
         main.post { typeBox?.visibility = android.view.View.INVISIBLE }
         Thread.sleep(80)
-        val shot = screenshotJpeg()
+        val frames = if (videoFrames) captureVideoFrames(gen)
+            else listOfNotNull(screenshotJpeg())
         main.post { typeBox?.visibility = android.view.View.VISIBLE }
+        if (gen != generation || stopped) throw IllegalStateException("cancelled")
         val elements = uiElements(userText)
         val url = URL("${AiSettings.baseUrl(this)}/chat/completions")
-        val body = AiProtocol.requestBody(AiSettings.model(this), history, userText, shot, elements)
+        val body = AiProtocol.requestBody(AiSettings.model(this), history, userText, frames, elements)
         val conn = (url.openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             connectTimeout = 10_000; readTimeout = 45_000
