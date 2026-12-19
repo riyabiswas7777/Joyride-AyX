@@ -30,10 +30,24 @@ object AiSettings {
 
     fun baseUrl(c: Context) = prefs(c).getString("base_url", presets[0].baseUrl) ?: presets[0].baseUrl
     fun model(c: Context) = prefs(c).getString("model", presets[0].model) ?: presets[0].model
+    /** Mode: "live" = Gemini Live screen share (fast), "http" = purana custom AI. */
+    fun mode(c: Context) = prefs(c).getString("mode", "http") ?: "http"
+    fun liveMode(c: Context) = mode(c) == "live"
+    fun liveModel(c: Context) = prefs(c).getString("live_model", DEFAULT_LIVE_MODEL)
+        ?.takeIf { it.isNotBlank() } ?: DEFAULT_LIVE_MODEL
+    fun saveLive(c: Context, live: Boolean, liveModel: String) {
+        prefs(c).edit().putString("mode", if (live) "live" else "http")
+            .putString("live_model", liveModel.trim()).apply()
+    }
     fun voiceFemale(c: Context) = prefs(c).getBoolean("voice_female", true)
     fun speed(c: Context) = prefs(c).getFloat("voice_speed", 0.92f)
     fun pitch(c: Context) = prefs(c).getFloat("voice_pitch", 0f) // 0 = preset default
-    fun configured(c: Context) = baseUrl(c).isNotBlank() && model(c).isNotBlank() && apiKey(c).isNotBlank()
+    /** Live mode me sirf Gemini API key + live model chahiye; HTTP mode me base+model+key. */
+    fun configured(c: Context) = if (liveMode(c))
+        liveModel(c).isNotBlank() && apiKey(c).isNotBlank()
+    else baseUrl(c).isNotBlank() && model(c).isNotBlank() && apiKey(c).isNotBlank()
+
+    const val DEFAULT_LIVE_MODEL = "gemini-2.5-flash-native-audio-preview-12-2025"
 
     fun save(c: Context, preset: Int, base: String, model: String, key: String,
              female: Boolean, speed: Float, pitch: Float) {

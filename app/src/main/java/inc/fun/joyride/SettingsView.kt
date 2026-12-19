@@ -18,6 +18,8 @@ class SettingsView(context: Context, private val back: () -> Unit) : ScrollView(
         inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
         if (AiSettings.apiKey(context).isNotBlank()) setText("")
     }
+    private var live = AiSettings.liveMode(context)
+    private val liveModel = field("Gemini Live model", AiSettings.liveModel(context))
     private var female = AiSettings.voiceFemale(context)
     private var speed = AiSettings.speed(context)
     private var pitch = AiSettings.pitch(context).takeIf { it > 0f } ?: if (female) 1.15f else 0.85f
@@ -49,6 +51,25 @@ class SettingsView(context: Context, private val back: () -> Unit) : ScrollView(
         addView(col, MATCH_PARENT, WRAP_CONTENT)
         col.addView(label("Custom AI Settings", 26f, true))
         col.addView(label("ChatGPT nahi chahiye. Gemini, OpenRouter, imayx.in ya koi bhi OpenAI-compatible AI chalega.", 15f))
+
+        col.addView(label("Mode", 18f, true))
+        val modeGroup = RadioGroup(context).apply { orientation = RadioGroup.VERTICAL }
+        val liveBtn = RadioButton(context).apply {
+            text = "Gemini Live (fast screen share) — sirf Gemini API key chahiye"
+            setTextColor(Color.WHITE); isChecked = live
+        }
+        val httpBtn = RadioButton(context).apply {
+            text = "Custom AI HTTP (purana mode)"
+            setTextColor(Color.WHITE); isChecked = !live
+        }
+        modeGroup.addView(liveBtn); modeGroup.addView(httpBtn)
+        modeGroup.setOnCheckedChangeListener { _, id -> live = id == liveBtn.id }
+        col.addView(modeGroup, MATCH_PARENT, WRAP_CONTENT)
+        col.addView(label("Gemini Live model (galat ho to yaha badal do)"))
+        col.addView(liveModel, MATCH_PARENT, WRAP_CONTENT)
+        col.addView(label("Live mode me Gemini apni voice bolega — Voice Studio istemal nahi hoga. " +
+            "Screen frame + mic realtime jayega, isliye jawab fast aayega. " +
+            "Live session ki time limit hoti hai; band ho to ek baar khud reconnect hoga.", 13f))
 
         col.addView(label("Provider", 18f, true))
         val spinner = Spinner(context).apply {
@@ -103,6 +124,24 @@ class SettingsView(context: Context, private val back: () -> Unit) : ScrollView(
             status.setTextColor(Color.WHITE); status.text = "AI test ho raha hai…"
             kotlin.concurrent.thread {
                 val result = runCatching {
+                    if (live) {
+                        // Live test: Gemini key sahi hai + model list me hai ya nahi.
+                        val url = java.net.URL("https://generativelanguage.googleapis.com" +
+                            "/v1beta/models?key=${AiSettings.apiKey(context)}")
+                        val conn = (url.openConnection() as java.net.HttpURLConnection).apply {
+                            connectTimeout = 10_000; readTimeout = 20_000
+                        }
+                        val code = conn.responseCode
+                        val text = (if (code in 200..299) conn.inputStream else conn.errorStream)
+                            ?.bufferedReader()?.readText().orEmpty()
+                        return@runCatching when {
+                            code !in 200..299 -> AiProtocol.errorMessage(code, text)
+                            text.contains(AiSettings.liveModel(context)) ->
+                                "Gemini Live taiyaar hai ✓ key + model dono sahi"
+                            else -> "Key sahi hai ✓ par model list me nahi mila: " +
+                                "${AiSettings.liveModel(context)} — naam check karo"
+                        }
+                    }
                     val url = java.net.URL("${AiSettings.baseUrl(context)}/chat/completions")
                     val body = org.json.JSONObject()
                         .put("model", AiSettings.model(context))
@@ -130,6 +169,7 @@ class SettingsView(context: Context, private val back: () -> Unit) : ScrollView(
         col.addView(button("Save karo") {
             save(spinner.selectedItemPosition)
             status.text = if (AiSettings.configured(context)) "Save ho gaya ✓ Ab Start dabao."
+                else if (live) "Gemini API key aur Live model dalo."
                 else "Base URL, model aur API key teeno dalo."
         }, MATCH_PARENT, WRAP_CONTENT)
         col.addView(button("← Wapas") { back() }, MATCH_PARENT, WRAP_CONTENT)
@@ -143,8 +183,11 @@ class SettingsView(context: Context, private val back: () -> Unit) : ScrollView(
         override fun onStopTrackingTouch(s: SeekBar?) {}
     }
 
-    private fun save(preset: Int) = AiSettings.save(context, preset,
-        base.text.toString(), model.text.toString(), key.text.toString(), female, speed, pitch)
+    private fun save(preset: Int) {
+        AiSettings.save(context, preset,
+            base.text.toString(), model.text.toString(), key.text.toString(), female, speed, pitch)
+        AiSettings.saveLive(context, live, liveModel.text.toString())
+    }
 
     override fun onDetachedFromWindow() { voice.shutdown(); super.onDetachedFromWindow() }
 }

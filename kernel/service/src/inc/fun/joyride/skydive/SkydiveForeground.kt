@@ -34,6 +34,8 @@ import android.view.Gravity
 import android.view.WindowManager as WM
 import inc.`fun`.joyride.AiProtocol
 import inc.`fun`.joyride.AiSettings
+import inc.`fun`.joyride.GeminiLive
+import inc.`fun`.joyride.LiveProtocol
 import inc.`fun`.joyride.MainActivity
 import inc.`fun`.joyride.R
 import inc.`fun`.joyride.StartWidget
@@ -70,6 +72,10 @@ class SkydiveForeground : Service() {
     private var reader: ImageReader? = null
     private var recognizer: SpeechRecognizer? = null
     private var voice: VoiceStudio? = null
+    private var live: GeminiLive? = null
+    @Volatile private var liveReconnects = 0
+    @Volatile private var lastElements = ""
+    @Volatile private var liveTranscript = ""
     @Volatile private var busy = false
     @Volatile private var generation = 0
     @Volatile private var stopped = false
@@ -116,17 +122,23 @@ class SkydiveForeground : Service() {
                 override fun onStop() { main.post { end("Screen sharing band ho gayi") } }
             }, main)
             startCapture()
-            voice = VoiceStudio(this)
-            if (!voice!!.modelReady(AiSettings.voiceFemale(this))) {
-                Toast.makeText(this, "Voice model download nahi hua hai — download ho raha hai, jawab screen par dikhega", Toast.LENGTH_LONG).show()
-                voice!!.ensureModel(AiSettings.voiceFemale(this)) { _, _ -> }
-            }
             controls?.connected(true)
             MainActivity.update(getString(R.string.listening))
             StartWidget.refresh(this)
             ax.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
             showTypeBox()
-            main.postDelayed({ listen() }, 800)
+            if (AiSettings.liveMode(this)) {
+                // Gemini Live: screen share jaisa realtime, Voice Studio nahi chalega.
+                controls?.announce("Connecting Gemini Live…")
+                startLive()
+            } else {
+                voice = VoiceStudio(this)
+                if (!voice!!.modelReady(AiSettings.voiceFemale(this))) {
+                    Toast.makeText(this, "Voice model download nahi hua hai — download ho raha hai, jawab screen par dikhega", Toast.LENGTH_LONG).show()
+                    voice!!.ensureModel(AiSettings.voiceFemale(this)) { _, _ -> }
+                }
+                main.postDelayed({ listen() }, 800)
+            }
             main.postDelayed({ end(getString(R.string.pill_timeout), timedOut = true) }, 10 * 60_000L)
         } catch (e: Exception) {
             Log.w("Joyride", "start failed", e)
@@ -284,7 +296,7 @@ class SkydiveForeground : Service() {
             input.setText("")
             collapse()
             recognizer?.cancel()
-            ask(text)
+            if (live != null) live?.sendText(text) else ask(text)
         }
         send.setOnClickListener { submit() }
         close.setOnClickListener { collapse() }
@@ -369,6 +381,86 @@ class SkydiveForeground : Service() {
                 })
             }
         }
+    }
+
+    /**
+     * Gemini Live session: mic + screen frame ~1fps realtime jata hai,
+     * jawab voice me aata hai, toolCall par cursor dikha ke action hota hai.
+     * Socket band ho to ek baar khud reconnect, error header me English me.
+     */
+    private fun startLive() {
+        if (stopped) return
+        val session = GeminiLive(
+            apiKey = AiSettings.apiKey(this),
+            model = AiSettings.liveModel(this),
+            onReady = {
+                main.post { controls?.announce("Gemini Live connected — speak now") }
+                lastElements = ""
+                liveFrameLoop()
+            },
+            onTranscript = { text, fromUser ->
+                if (!fromUser && text.isNotBlank()) {
+                    // Transcript tukdo me aata hai: jod ke header me dikhao.
+                    liveTranscript = (liveTranscript + text).takeLast(160)
+                    val shown = liveTranscript.trim().takeLast(90)
+                    main.post { controls?.announce(shown) }
+                }
+            },
+            onToolCall = { call -> executeLiveTool(call) },
+            onError = { msg -> main.post { controls?.announce(msg.take(90)) } },
+            onClosed = { reason ->
+                if (!stopped && liveReconnects < 1) {
+                    liveReconnects++
+                    // Purana session pura band karo, warna mic/player thread ladenge.
+                    val old = live; live = null; old?.stop()
+                    main.post {
+                        controls?.announce("Live disconnected — reconnecting…")
+                        main.postDelayed({ if (!stopped) startLive() }, 1000)
+                    }
+                } else if (!stopped) {
+                    main.post {
+                        controls?.announce(reason.take(90))
+                        Toast.makeText(this, reason, Toast.LENGTH_LONG).show()
+                    }
+                }
+            },
+        )
+        live = session
+        session.start()
+    }
+
+    /** Screen frame ~1fps; elements sirf screen badalne par (bhaari na pade). */
+    private fun liveFrameLoop() {
+        val session = live ?: return
+        thread(name = "joyride-live-frames") {
+            while (!stopped && live === session) {
+                // Side pill chhota hai, har frame chhupane se flicker hoga — rehne do.
+                val frame = screenshotJpeg(maxWidth = 540, quality = 70)
+                if (!frame.isNullOrBlank()) session.sendFrame(frame)
+                val elements = runCatching { uiElements("") }.getOrDefault("")
+                if (elements.isNotBlank() && elements != lastElements) {
+                    lastElements = elements
+                    session.sendElements(elements)
+                }
+                Thread.sleep(940)
+            }
+        }
+    }
+
+    /** Tool call -> wahi cursor/gesture engine, fir toolResponse ke liye result. */
+    private fun executeLiveTool(call: LiveProtocol.ToolCall): String {
+        val action = LiveProtocol.actionJson(call)
+            ?: return "unknown tool ${call.name}"
+        main.post { controls?.announce("Doing: ${call.name}") }
+        runActionsSync(JSONArray().put(action), generation)
+        Thread.sleep(350)
+        // Action ke baad fresh elements turant bhejo taaki agla step sahi ho.
+        val elements = runCatching { uiElements("") }.getOrDefault("")
+        if (elements.isNotBlank() && elements != lastElements) {
+            lastElements = elements
+            live?.sendElements(elements)
+        }
+        return "done"
     }
 
     /** Agent loop: har step naya screenshot + UI tree, jab tak done ya max 8 step. */
@@ -553,6 +645,7 @@ class SkydiveForeground : Service() {
         typeBox = null
         recognizer?.destroy(); recognizer = null
         voice?.shutdown(); voice = null
+        live?.stop(); live = null
         display?.release(); display = null
         reader?.close(); reader = null
         projection?.stop(); projection = null
